@@ -10,18 +10,73 @@
 </dl></section><section class="panel" aria-labelledby="results-heading"><h2 id="results-heading">Recent results</h2><p id="results-status" class="status" role="status">Loading observations…</p><ul id="results" class="results" aria-label="Recent results"></ul></section><p><a href="./" id="sign-out">Sign out</a></p></section><p id="error" class="status error" role="alert" hidden></p></main>
 <script>
 var params=new URLSearchParams(location.search),cameBackFromAuth=params.has("code")||params.has("error")||params.has("state"),observationsCache=[];
-FHIR.oauth2.ready().then(function(client){
- document.getElementById("signed-out").hidden=true;document.getElementById("record").hidden=false;
- // Reads the authorized patient's Patient resource; the student should see identity fields even when some are absent.
- return client.patient.read().then(function(patient){showIdentity(patient);return loadObservations(client,client.patient.id);});
-}).then(showObservations).catch(function(error){showError(cameBackFromAuth?"We couldn't load this patient record. Please try signing in again.":"We couldn't open this patient record. Please sign in to continue.");if(error&&error.message)console.error(error);});
-document.getElementById("sign-out").addEventListener("click",function(event){event.preventDefault();sessionStorage.clear();location.href="./";});
+FHIR.oauth2.ready()
+.then(function(client){
+
+  document.getElementById("signed-out").hidden = true;
+  document.getElementById("record").hidden = false;
+
+  return client.patient.read()
+    .then(function(patient){
+
+      showIdentity(patient);
+
+      return Promise.all([
+        loadObservations(
+          client,
+          client.patient.id
+        ),
+        loadChestXrayReports(
+          client,
+          client.patient.id
+        )
+      ]);
+    });
+
+})
+.then(function(results){
+
+  showObservations(results[0]);
+  showChestXray(results[1]);
+
+})
+.catch(function(error){
+
+  showError(
+    cameBackFromAuth
+      ? "We couldn't load this patient record. Please try signing in again."
+      : "We couldn't open this patient record. Please sign in to continue."
+  );
+
+  if(error && error.message){
+    console.error(error);
+  }
+
+});
 
 // Reads name, gender, and birthDate from Patient; the student should see the signed-in patient's identity.
 function showIdentity(patient){document.getElementById("patient-name").textContent=formatName(patient);document.getElementById("patient-gender").textContent=patient.gender||"Not recorded";document.getElementById("patient-birth-date").textContent=patient.birthDate||"Not recorded";document.getElementById("patient-age").textContent=formatAge(patient.birthDate);}
 // Requests only Observation for the authorized patient and the specified LOINC codes; the student should see matching observations.
 function loadObservations(client,patientId){var codes=["8302-2","85354-9","8480-6","8462-4","2085-9","13457-7"];var query="Observation?patient="+encodeURIComponent(patientId)+"&code="+encodeURIComponent(codes.join(","))+"&_count=100";return client.request(query).then(function(bundle){observationsCache=((bundle&&bundle.entry)||[]).map(function(entry){return entry.resource;}).filter(Boolean);return observationsCache;});}
 // Chooses the newest matching measure and reads its valueQuantity; the student should see four labeled rows or Not recorded.
+function loadChestXrayReports(client, patientId){
+
+  var query =
+    "DiagnosticReport?patient=" +
+    encodeURIComponent(patientId) +
+    "&category=imaging&_count=50";
+
+  return client.request(query)
+    .then(function(bundle){
+
+      return ((bundle && bundle.entry) || [])
+        .map(function(entry){
+          return entry.resource;
+        })
+        .filter(Boolean);
+
+    });
+}
 function showObservations(items){var specs=[{label:"Height",code:"8302-2"},{label:"Blood pressure",code:"85354-9",systolic:"8480-6",diastolic:"8462-4"},{label:"HDL",code:"2085-9"},{label:"LDL",code:"13457-7"}],list=document.getElementById("results");list.textContent="";
 specs.forEach(function(spec){var found=newest(items.filter(function(item){return hasCode(item.code,spec.code)||(spec.systolic&&(hasComponentCode(item,spec.systolic)||hasCode(item.code,spec.systolic)||hasComponentCode(item,spec.diastolic)||hasCode(item.code,spec.diastolic)));}));var li=document.createElement("li"),label=document.createElement("span"),value=document.createElement("span");label.className="result-label";label.textContent=spec.label;value.className="result-value";value.textContent=spec.systolic?bloodPressure(found,spec):quantityText(found&&found.valueQuantity);li.appendChild(label);li.appendChild(value);if(found){var date=observationDate(found);if(date){var dateNode=document.createElement("span");dateNode.className="result-date";dateNode.textContent="Date: "+date;li.appendChild(dateNode);}}list.appendChild(li);});
 document.getElementById("results-status").textContent=items.length?"Showing the most recent matching results available.":"This sandbox patient has no matching observations.";}
@@ -32,10 +87,130 @@ function hasComponentCode(item,code){return (item.component||[]).some(function(p
 // Sorts by effectiveDateTime or issued; the student should see the latest available observation.
 function newest(items){return items.slice().sort(function(a,b){return timestamp(b)-timestamp(a);})[0]||null;}
 // Reads effectiveDateTime or issued for sorting; the student should see the newest result selected.
-function timestamp(item){var parsed=Date.parse(item.effectiveDateTime||item.issued||"");return isNaN(parsed)?0:parsed;}
-// Reads effectiveDateTime or issued; the student should see a date when the resource supplies one.
-function observationDate(item){var raw=item.effectiveDateTime||item.issued;if(!raw)return "";var date=new Date(raw);return isNaN(date.getTime())?raw:date.toLocaleDateString();}
+function timestamp(item){
+
+  var parsed =
+    Date.parse(
+      item.effectiveDateTime ||
+      item.effective ||
+      item.issued ||
+      ""
+    );
+
+  return isNaN(parsed)
+    ? 0
+    : parsed;
+}
+function observationDate(item){
+
+  var raw =
+    item.effectiveDateTime ||
+    item.effective ||
+    item.issued;
+
+  if(!raw){
+    return "";
+  }
+
+  var date =
+    new Date(raw);
+
+  return isNaN(date.getTime())
+    ? raw
+    : date.toLocaleDateString();
+}
 // Reads systolic and diastolic valueQuantity from a panel or separate coded observations; the student should see both values and units.
+function showChestXray(reports){
+
+  var list =
+    document.getElementById(
+      "imaging-results"
+    );
+
+  var status =
+    document.getElementById(
+      "imaging-status"
+    );
+
+  list.textContent = "";
+
+  var chestReports =
+    reports.filter(function(report){
+
+      var codeText =
+        (
+          (report.code &&
+           report.code.text) ||
+          ""
+        ).toLowerCase();
+
+      return codeText.includes("chest") ||
+             codeText.includes("x-ray") ||
+             codeText.includes("xray") ||
+             codeText.includes("radiograph");
+
+    });
+
+  if(!chestReports.length){
+
+    status.textContent =
+      "No chest X-ray results available.";
+
+    return;
+  }
+
+  var report =
+    newest(chestReports);
+
+  status.textContent =
+    "Showing the most recent chest X-ray report.";
+
+  var li =
+    document.createElement("li");
+
+  var label =
+    document.createElement("span");
+
+  label.className =
+    "result-label";
+
+  label.textContent =
+    (report.code &&
+     report.code.text) ||
+     "Chest X-Ray";
+
+  var value =
+    document.createElement("span");
+
+  value.className =
+    "result-value";
+
+  value.textContent =
+    report.conclusion ||
+    "Report available. No conclusion text supplied.";
+
+  li.appendChild(label);
+  li.appendChild(value);
+
+  var date =
+    observationDate(report);
+
+  if(date){
+
+    var dateNode =
+      document.createElement("span");
+
+    dateNode.className =
+      "result-date";
+
+    dateNode.textContent =
+      "Date: " + date;
+
+    li.appendChild(dateNode);
+  }
+
+  list.appendChild(li);
+}
 function bloodPressure(panel,spec){var sys=findComponent(panel,spec.systolic)||quantityForCode(observationsCache,spec.systolic),dia=findComponent(panel,spec.diastolic)||quantityForCode(observationsCache,spec.diastolic);return quantityText(sys)+" / "+quantityText(dia);}
 // Reads component.valueQuantity for the requested code; the student should see that component's number and unit.
 function findComponent(item,code){var part=(item&&item.component||[]).filter(function(c){return hasCode(c.code,code);})[0];return part&&part.valueQuantity;}
