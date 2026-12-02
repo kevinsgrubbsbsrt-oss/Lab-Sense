@@ -62,6 +62,7 @@
   <script>
     var params = new URLSearchParams(location.search);
     var cameBackFromAuth = params.has("code") || params.has("error") || params.has("state");
+    var observationsCache = [];
     var summary = null;
 
     FHIR.oauth2.ready()
